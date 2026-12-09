@@ -10,8 +10,10 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
-// privateKeyAuth 将 PEM 私钥转为 AuthMethod。
-// 加密与非加密私钥 API 不同，不能先 Parse 再覆盖口令。
+// privateKeyAuth 将 PEM 编码的私钥转为 ssh.AuthMethod。
+//
+// 加密与非加密私钥须走不同解析 API：不能先 ParsePrivateKey 再「补」口令；
+// 口令非空时用 ParsePrivateKeyWithPassphrase，否则用 ParsePrivateKey。
 func privateKeyAuth(pemBytes []byte, passphrase string) (ssh.AuthMethod, error) {
 	var (
 		signer ssh.Signer
@@ -28,11 +30,14 @@ func privateKeyAuth(pemBytes []byte, passphrase string) (ssh.AuthMethod, error) 
 	return ssh.PublicKeys(signer), nil
 }
 
-// agentAuth 连接 SSH_AUTH_SOCK 并返回 AuthMethod；拨号尊重 ctx 取消与截止时间。
+// agentAuth 连接 SSH_AUTH_SOCK 并返回基于 agent 的 AuthMethod。
+//
+// 拨号使用 DialContext，尊重 ctx 取消与截止时间。连接前用 Stat 确认路径是
+// Unix socket（ModeSocket），避免把普通文件误当成 agent 套接字。
 //
 // 返回的 net.Conn 必须在整次 SSH 握手（含 Sign）完成前保持打开：
-// PublicKeysCallback 先取 Signers，返回后再 Sign，过早 Close 会导致签名失败。
-// 由 Dial 在握手结束后关闭 conn。
+// PublicKeysCallback 会先调用 Signers 取密钥列表，握手过程中再 Sign；
+// 若过早 Close，签名阶段会失败。由 Dial 在握手结束后关闭 conn。
 func agentAuth(ctx context.Context) (ssh.AuthMethod, net.Conn, error) {
 	sock := os.Getenv("SSH_AUTH_SOCK")
 	if sock == "" {
@@ -48,6 +53,7 @@ func agentAuth(ctx context.Context) (ssh.AuthMethod, net.Conn, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", sock)
 	if err != nil {
+		// 与 Dial 握手失败路径一致：ctx 取消时优先返回 ctx 错误。
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, nil, cerr
 		}
