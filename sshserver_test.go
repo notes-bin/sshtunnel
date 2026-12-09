@@ -23,17 +23,15 @@ type testSSHServer struct {
 	forwards map[string]net.Listener
 }
 
-func startTestSSHServer(t testing.TB, password string) *testSSHServer {
-	t.Helper()
-
+func newTestSSHServer(password string) (*testSSHServer, error) {
 	hostKey, err := generateRSASigner()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 
 	s := &testSSHServer{
@@ -54,6 +52,15 @@ func startTestSSHServer(t testing.TB, password string) *testSSHServer {
 	cfg.AddHostKey(hostKey)
 
 	go s.acceptLoop(cfg)
+	return s, nil
+}
+
+func startTestSSHServer(t testing.TB, password string) *testSSHServer {
+	t.Helper()
+	s, err := newTestSSHServer(password)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
@@ -271,14 +278,12 @@ func generateRSASigner() (ssh.Signer, error) {
 	return ssh.NewSignerFromKey(key)
 }
 
-// startEchoServer 启动回显 TCP 服务，返回监听地址。
-func startEchoServer(t testing.TB) string {
-	t.Helper()
+// newEchoServer 启动回显 TCP 服务，返回监听地址与关闭函数。
+func newEchoServer() (addr string, closeFn func(), err error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, err
 	}
-	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -300,7 +305,18 @@ func startEchoServer(t testing.TB) string {
 			}(c)
 		}
 	}()
-	return ln.Addr().String()
+	return ln.Addr().String(), func() { _ = ln.Close() }, nil
+}
+
+// startEchoServer 启动回显 TCP 服务，返回监听地址。
+func startEchoServer(t testing.TB) string {
+	t.Helper()
+	addr, closeFn, err := newEchoServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeFn)
+	return addr
 }
 
 func dialTestClient(t testing.TB, server *testSSHServer, password string) *Client {
