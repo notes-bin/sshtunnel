@@ -206,3 +206,10 @@ func (c *Client) untrack(f *Forward) {
 	defer c.mu.Unlock()
 	delete(c.forwards, f)
 }
+
+// noCopy 嵌入后禁止值拷贝；go vet copylocks 会识别 Lock/Unlock。
+// 参见 https://pkg.go.dev/sync#noCopy
+type noCopy struct{}
+
+func (*noCopy) Lock()   {}
+func (*noCopy) Unlock() {}
