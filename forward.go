@@ -9,7 +9,10 @@ import (
 )
 
 // Forward 表示一条正在运行的端口转发或 SOCKS 监听。
+// 含 sync.Once / 状态，禁止值拷贝；请始终以指针使用。
 type Forward struct {
+	noCopy noCopy
+
 	client *Client
 	ln     net.Listener
 	addr   net.Addr

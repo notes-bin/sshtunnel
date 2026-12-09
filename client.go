@@ -19,7 +19,10 @@ var (
 )
 
 // Client 表示一条可挂载多条转发的 SSH 会话。
+// 含互斥锁，禁止值拷贝；请始终以指针使用。
 type Client struct {
+	noCopy noCopy
+
 	ssh    *ssh.Client
 	logger Logger
 

@@ -14,6 +14,8 @@ type endpoint struct {
 	Port int
 }
 
+var _ fmt.Stringer = endpoint{}
+
 // parseEndpoint 解析 "user@host:port"、"host:port" 或 "user@host"（port 缺省为 0）。
 func parseEndpoint(s string) (*endpoint, error) {
 	if s == "" {
@@ -54,11 +56,11 @@ func parseEndpoint(s string) (*endpoint, error) {
 	return ep, nil
 }
 
-func (e *endpoint) addr() string {
+func (e endpoint) addr() string {
 	return net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
 }
 
-func (e *endpoint) String() string {
+func (e endpoint) String() string {
 	if e.User != "" {
 		return e.User + "@" + e.addr()
 	}
