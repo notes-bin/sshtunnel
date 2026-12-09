@@ -9,13 +9,15 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
-// privateKeyAuth 将 PEM 私钥转为 AuthMethod。
+// privateKeyAuth 将 PEM 私钥转为 ssh.AuthMethod。
+//
+// 加密与非加密私钥的解析 API 不同：带口令必须用 ParsePrivateKeyWithPassphrase，
+// 不能先 ParsePrivateKey 再「覆盖」口令。passphrase 非空走前者，否则走后者。
 func privateKeyAuth(pemBytes []byte, passphrase string) (ssh.AuthMethod, error) {
 	var (
 		signer ssh.Signer
 		err    error
 	)
-	// 加密与非加密私钥 API 不同，不能先 Parse 再覆盖。
 	if passphrase != "" {
 		signer, err = ssh.ParsePrivateKeyWithPassphrase(pemBytes, []byte(passphrase))
 	} else {
@@ -27,21 +29,28 @@ func privateKeyAuth(pemBytes []byte, passphrase string) (ssh.AuthMethod, error) 
 	return ssh.PublicKeys(signer), nil
 }
 
-// agentAuth 连接 SSH_AUTH_SOCK 上的 agent。
+// agentAuth 通过 SSH_AUTH_SOCK 使用 ssh-agent，返回 PublicKeysCallback。
+//
+// 构造时先探测 sock 可达；每次认证回调内单独 Dial/Close，避免长期占用 FD。
+// sock 未设置或无法 dial 时返回 error。
 func agentAuth() (ssh.AuthMethod, error) {
 	sock := os.Getenv("SSH_AUTH_SOCK")
 	if sock == "" {
 		return nil, fmt.Errorf("sshtunnel: SSH_AUTH_SOCK is empty")
 	}
+	// 尽早失败：构造 Option 时确认 agent 可达
 	conn, err := net.Dial("unix", sock)
 	if err != nil {
 		return nil, fmt.Errorf("sshtunnel: dial ssh-agent: %w", err)
 	}
-	// PublicKeysCallback 每次认证会重新取 signers；连接需保持到 Dial 完成。
-	// 此处将 conn 交给 callback 闭包持有，Dial 结束后由 GC 回收；
-	// 调用方可改用显式密钥以避免长期占用 agent socket。
-	ag := agent.NewClient(conn)
+	_ = conn.Close()
+
 	return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
-		return ag.Signers()
+		conn, err := net.Dial("unix", sock)
+		if err != nil {
+			return nil, fmt.Errorf("sshtunnel: dial ssh-agent: %w", err)
+		}
+		defer func() { _ = conn.Close() }()
+		return agent.NewClient(conn).Signers()
 	}), nil
 }
