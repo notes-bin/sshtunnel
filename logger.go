@@ -2,8 +2,8 @@ package sshtunnel
 
 // Logger 为可选诊断日志接口；默认静默。
 //
-// 由本包在 Accept 失败、拨号失败、bridge 拷贝错误等路径调用。
-// 调用方实现后经 WithLogger 注入；可用 log.Logger 或任意适配 Printf 的类型。
+// 实现必须并发安全：Accept、拨号失败与 bridge 两侧 Copy 可能同时 Printf。
+// 标准库 log.Logger 满足该要求；自定义实现请自行加锁。
 type Logger interface {
 	Printf(format string, args ...any)
 }

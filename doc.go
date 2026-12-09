@@ -29,8 +29,9 @@
 // 每条转发的 Accept 循环绑定调用方传入的 ctx：ctx 取消后停止接受新连接。
 // Forward.Close 幂等，停止 Accept 并等待 accept 循环退出，但不强制打断
 // 已在 bridge 中的业务连接；那些连接在对端关闭或 Client.Close 时结束。
+// Accept 对每条连接无界派发 goroutine（v1 无限流）；勿将无认证 SOCKS 暴露到不可信网络。
 //
 // # 非目标（v1）
 //
-// 本包不做自动重连、ProxyJump、CLI、SOCKS UDP ASSOCIATE 或配置文件解析。
+// 本包不做自动重连、ProxyJump、CLI、SOCKS UDP ASSOCIATE、连接数上限或配置文件解析。
 package sshtunnel
