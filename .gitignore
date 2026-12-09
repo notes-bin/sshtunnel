@@ -1,11 +1,30 @@
-# 二进制与本地产物
-/bin/
+# 二进制与插件
 *.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+/dist/
+
+# 测试与覆盖率
 *.test
 *.out
+coverage.out
+coverage.html
+
+# 依赖
+/vendor/
 
 # IDE / OS
 .idea/
 .vscode/
-.DS_Store
 *.swp
+*.swo
+*~
+.DS_Store
+
+# 环境与本地
+.env
+.env.local
+tmp/
