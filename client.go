@@ -19,10 +19,14 @@ var (
 	ErrNoAuth = errors.New("sshtunnel: no authentication method configured")
 	// ErrNoHostKey 表示 Dial 时未配置主机密钥校验。
 	ErrNoHostKey = errors.New("sshtunnel: host key verification not configured")
+	// ErrNoUser 表示 Dial 时未提供 SSH 用户名（addr 无 user 且未 WithUser）。
+	ErrNoUser = errors.New("sshtunnel: ssh user is required")
+	// ErrNoAgentSock 表示 WithAgent 时 SSH_AUTH_SOCK 为空。
+	ErrNoAgentSock = errors.New("sshtunnel: ssh_auth_sock is empty")
 )
 
 // Client 表示一条可挂载多条转发的 SSH 会话。
-// 含互斥锁与状态，禁止值拷贝；请始终以指针使用。
+// 含互斥锁与状态，禁止值拷贝；请始终以指针使用（经 Dial 构造，零值不可用）。
 type Client struct {
 	noCopy noCopy
 
@@ -53,42 +57,65 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 			_ = c.Close()
 		}
 	}()
-	if len(cfg.auths) == 0 {
+	if len(cfg.authSlots) == 0 {
 		return nil, ErrNoAuth
 	}
 	if cfg.hostKeyCallback == nil {
 		return nil, ErrNoHostKey
 	}
 
+	auths := make([]ssh.AuthMethod, 0, len(cfg.authSlots))
+	for _, slot := range cfg.authSlots {
+		if !slot.isAgent {
+			auths = append(auths, slot.method)
+			continue
+		}
+		method, conn, err := agentAuth(ctx)
+		if err != nil {
+			return nil, err
+		}
+		auths = append(auths, method)
+		cfg.closers = append(cfg.closers, conn)
+	}
+
 	ep, err := parseEndpoint(addr)
 	if err != nil {
 		return nil, err
 	}
+	if ep.hasPort && ep.port == 0 {
+		return nil, fmt.Errorf("sshtunnel: invalid port 0 in %q", addr)
+	}
 	if !ep.hasPort {
 		ep.port = 22
-	} else if ep.port == 0 {
-		return nil, fmt.Errorf("sshtunnel: invalid port 0 in %q", addr)
 	}
 	user := ep.user
 	if cfg.hasUser {
 		user = cfg.user
 	}
 	if user == "" {
-		return nil, fmt.Errorf("sshtunnel: ssh user is required (use user@host or WithUser)")
+		return nil, ErrNoUser
 	}
 
 	// 握手超时由 Dialer.Timeout、SetDeadline 与 ctx 保证（不用 ClientConfig.Timeout）。
+	// 默认仅协商 SupportedAlgorithms，排除 x/crypto 标为 insecure 的算法（如 ssh-rsa/SHA-1）。
+	algs := ssh.SupportedAlgorithms()
 	sshCfg := &ssh.ClientConfig{
-		User:            user,
-		Auth:            cfg.auths,
-		HostKeyCallback: cfg.hostKeyCallback,
+		Config: ssh.Config{
+			KeyExchanges: algs.KeyExchanges,
+			Ciphers:      algs.Ciphers,
+			MACs:         algs.MACs,
+		},
+		User:              user,
+		Auth:              auths,
+		HostKeyCallback:   cfg.hostKeyCallback,
+		HostKeyAlgorithms: algs.HostKeys,
 	}
 
 	tcpAddr := ep.addr()
 	dialer := &net.Dialer{Timeout: cfg.dialTimeout}
 	conn, err := dialer.DialContext(ctx, "tcp", tcpAddr)
 	if err != nil {
-		return nil, fmt.Errorf("sshtunnel: dial %s: %w", tcpAddr, err)
+		return nil, fmt.Errorf("sshtunnel: dial %q: %w", tcpAddr, err)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -96,11 +123,10 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 
-	deadline := time.Now().Add(cfg.dialTimeout)
-	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
-		deadline = dl
+	if err := conn.SetDeadline(connDeadline(ctx, cfg.dialTimeout)); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("sshtunnel: set deadline: %w", err)
 	}
-	_ = conn.SetDeadline(deadline)
 
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -113,7 +139,10 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 		}
 		return nil, fmt.Errorf("sshtunnel: ssh handshake: %w", err)
 	}
-	_ = conn.SetDeadline(time.Time{})
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = sshConn.Close()
+		return nil, fmt.Errorf("sshtunnel: clear deadline: %w", err)
+	}
 
 	// 握手成功窗口内若 ctx 已取消，AfterFunc 可能已关掉底层 conn；勿返回僵尸 Client。
 	if !stop() {
@@ -141,17 +170,17 @@ func (c *Client) Close() error {
 	}
 	c.isClosed = true
 	forwards := c.forwards
-	c.forwards = nil
+	c.forwards = make(map[*Forward]struct{})
 	c.mu.Unlock()
 
 	errs := []error{}
 	for f := range forwards {
 		if err := f.shutdown(); err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("sshtunnel: close forward: %w", err))
 		}
 	}
 	if err := c.ssh.Close(); err != nil {
-		errs = append(errs, err)
+		errs = append(errs, fmt.Errorf("sshtunnel: close ssh: %w", err))
 	}
 	return errors.Join(errs...)
 }
@@ -159,6 +188,15 @@ func (c *Client) Close() error {
 // withDialTimeout 为转发侧拨号套上 dialTimeout（与父 ctx 取较早截止）。
 func (c *Client) withDialTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, c.dialTimeout)
+}
+
+// connDeadline 取 now+timeout 与 ctx.Deadline 中较早者，供 SetDeadline 使用。
+func connDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	deadline := time.Now().Add(timeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		return dl
+	}
+	return deadline
 }
 
 // ensureOpen 在 Listen 前检查 Client 是否仍可用（保证 -L/-R/-D 统一返回 ErrClosed）。
@@ -173,7 +211,12 @@ func (c *Client) ensureOpen() error {
 
 // startForward 登记转发并启动 acceptLoop；失败时回滚 listener。
 // makeHandler 在 Forward 构造后调用，以便闭包捕获 f。
-func (c *Client) startForward(ctx context.Context, ln net.Listener, label string, makeHandler func(*Forward) func(context.Context, net.Conn)) (*Forward, error) {
+func (c *Client) startForward(
+	ctx context.Context,
+	ln net.Listener,
+	label string,
+	makeHandler func(*Forward) func(context.Context, net.Conn),
+) (*Forward, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	f := &Forward{
 		client: c,

@@ -56,12 +56,12 @@ func (f *Forward) shutdown() error {
 func (f *Forward) closeListener() {
 	f.lnCloseOnce.Do(func() {
 		if err := f.ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			f.closeErr = err
+			f.closeErr = fmt.Errorf("sshtunnel: close listener: %w", err)
 		}
 	})
 }
 
-func (f *Forward) acceptFailedUnexpected(ctx context.Context) bool {
+func (f *Forward) isUnexpectedAcceptFailure(ctx context.Context) bool {
 	return !f.isClosed.Load() && ctx.Err() == nil
 }
 
@@ -75,7 +75,7 @@ func (f *Forward) acceptLoop(ctx context.Context, label string, onConn func(cont
 	for {
 		conn, err := f.ln.Accept()
 		if err != nil {
-			if f.acceptFailedUnexpected(ctx) {
+			if f.isUnexpectedAcceptFailure(ctx) {
 				f.client.logger.Printf("sshtunnel: %s accept: %v", label, err)
 			}
 			return
@@ -104,19 +104,26 @@ func bridge(logger Logger, a, b io.ReadWriteCloser) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_, err := io.Copy(a, b)
-		if err != nil && logger != nil {
-			logger.Printf("sshtunnel: copy error: %v", err)
-		}
+		logCopyErr(logger, err)
 		closeWrite(a)
 	})
 	wg.Go(func() {
 		_, err := io.Copy(b, a)
-		if err != nil && logger != nil {
-			logger.Printf("sshtunnel: copy error: %v", err)
-		}
+		logCopyErr(logger, err)
 		closeWrite(b)
 	})
 	wg.Wait()
+}
+
+// logCopyErr 记录非预期的 Copy 错误；对端关闭引起的连锁错误忽略。
+func logCopyErr(logger Logger, err error) {
+	if err == nil || logger == nil {
+		return
+	}
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+		return
+	}
+	logger.Printf("sshtunnel: copy error: %v", err)
 }
 
 // ForwardLocal 在 localAddr 监听，将连接经 SSH 转到 remoteAddr（等价 ssh -L）。
@@ -131,12 +138,17 @@ func (c *Client) ForwardLocal(ctx context.Context, localAddr, remoteAddr string)
 		return nil, err
 	}
 	if localAddr == "" || remoteAddr == "" {
-		return nil, fmt.Errorf("sshtunnel: local and remote addresses are required")
+		return nil, errors.New("sshtunnel: local and remote addresses are required")
 	}
 
 	ln, err := net.Listen("tcp", localAddr)
 	if err != nil {
-		return nil, fmt.Errorf("sshtunnel: listen %s: %w", localAddr, err)
+		return nil, fmt.Errorf("sshtunnel: listen %q: %w", localAddr, err)
+	}
+	// Listen 后再次确认，缩小与 Close 的 TOCTOU 窗口并统一 ErrClosed。
+	if err := c.ensureOpen(); err != nil {
+		_ = ln.Close()
+		return nil, err
 	}
 	return c.startForward(ctx, ln, "local", func(f *Forward) func(context.Context, net.Conn) {
 		return func(ctx context.Context, conn net.Conn) {
@@ -150,7 +162,7 @@ func (f *Forward) handleLocalConn(ctx context.Context, localConn net.Conn, remot
 	defer cancel()
 	remoteConn, err := f.client.ssh.DialContext(dialCtx, "tcp", remoteAddr)
 	if err != nil {
-		f.client.logger.Printf("sshtunnel: dial remote %s: %v", remoteAddr, err)
+		f.client.logger.Printf("sshtunnel: dial remote %q: %v", remoteAddr, err)
 		_ = localConn.Close()
 		return
 	}
@@ -169,12 +181,16 @@ func (c *Client) ForwardRemote(ctx context.Context, remoteAddr, localAddr string
 		return nil, err
 	}
 	if localAddr == "" || remoteAddr == "" {
-		return nil, fmt.Errorf("sshtunnel: local and remote addresses are required")
+		return nil, errors.New("sshtunnel: local and remote addresses are required")
 	}
 
 	ln, err := c.ssh.Listen("tcp", remoteAddr)
 	if err != nil {
-		return nil, fmt.Errorf("sshtunnel: remote listen %s: %w", remoteAddr, err)
+		return nil, fmt.Errorf("sshtunnel: remote listen %q: %w", remoteAddr, err)
+	}
+	if err := c.ensureOpen(); err != nil {
+		_ = ln.Close()
+		return nil, err
 	}
 	return c.startForward(ctx, ln, "remote", func(f *Forward) func(context.Context, net.Conn) {
 		return func(ctx context.Context, conn net.Conn) {
@@ -186,9 +202,10 @@ func (c *Client) ForwardRemote(ctx context.Context, remoteAddr, localAddr string
 func (f *Forward) handleRemoteConn(ctx context.Context, remoteConn net.Conn, localAddr string) {
 	dialCtx, cancel := f.client.withDialTimeout(ctx)
 	defer cancel()
-	localConn, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", localAddr)
+	var d net.Dialer
+	localConn, err := d.DialContext(dialCtx, "tcp", localAddr)
 	if err != nil {
-		f.client.logger.Printf("sshtunnel: dial local %s: %v", localAddr, err)
+		f.client.logger.Printf("sshtunnel: dial local %q: %v", localAddr, err)
 		_ = remoteConn.Close()
 		return
 	}

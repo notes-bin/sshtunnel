@@ -17,8 +17,6 @@ type endpoint struct {
 	hasPort bool
 }
 
-var _ fmt.Stringer = endpoint{}
-
 // parseEndpoint 解析 "user@host:port"、"host:port"、"user@host" 或带方括号的 IPv6。
 //
 // 解析顺序：
@@ -28,7 +26,7 @@ var _ fmt.Stringer = endpoint{}
 //  4. 其它 SplitHostPort 错误原样包装返回。
 func parseEndpoint(s string) (*endpoint, error) {
 	if s == "" {
-		return nil, fmt.Errorf("sshtunnel: empty endpoint")
+		return nil, errors.New("sshtunnel: empty endpoint")
 	}
 
 	ep := &endpoint{}
