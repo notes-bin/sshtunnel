@@ -105,7 +105,7 @@ func socks5Handshake(conn net.Conn) (string, error) {
 		return "", err
 	}
 	if buf[0] != socks5Version {
-		return "", fmt.Errorf("unsupported socks version %d", buf[0])
+		return "", fmt.Errorf("sshtunnel: unsupported socks version %d", buf[0])
 	}
 	nMethods := int(buf[1])
 	if _, err := io.ReadFull(conn, buf[:nMethods]); err != nil {
@@ -120,7 +120,7 @@ func socks5Handshake(conn net.Conn) (string, error) {
 		return "", err
 	}
 	if buf[0] != socks5Version || buf[1] != socks5Connect {
-		return "", fmt.Errorf("unsupported socks request ver=%d cmd=%d", buf[0], buf[1])
+		return "", fmt.Errorf("sshtunnel: unsupported socks request ver=%d cmd=%d", buf[0], buf[1])
 	}
 
 	var host string
@@ -145,7 +145,7 @@ func socks5Handshake(conn net.Conn) (string, error) {
 		}
 		host = net.IP(buf[:16]).String()
 	default:
-		return "", fmt.Errorf("unsupported address type %d", buf[3])
+		return "", fmt.Errorf("sshtunnel: unsupported address type %d", buf[3])
 	}
 
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil {

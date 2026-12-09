@@ -15,6 +15,7 @@ func privateKeyAuth(pemBytes []byte, passphrase string) (ssh.AuthMethod, error) 
 		signer ssh.Signer
 		err    error
 	)
+	// 加密与非加密私钥 API 不同，不能先 Parse 再覆盖。
 	if passphrase != "" {
 		signer, err = ssh.ParsePrivateKeyWithPassphrase(pemBytes, []byte(passphrase))
 	} else {

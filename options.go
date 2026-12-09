@@ -25,6 +25,7 @@ type dialConfig struct {
 
 func defaultDialConfig() *dialConfig {
 	return &dialConfig{
+		auths:       []ssh.AuthMethod{},
 		logger:      discardLogger{},
 		dialTimeout: 30 * time.Second,
 	}

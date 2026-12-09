@@ -108,7 +108,7 @@ func (c *Client) Close() error {
 	c.forwards = nil
 	c.mu.Unlock()
 
-	var errs []error
+	errs := []error{}
 	for _, f := range forwards {
 		if err := f.closeLocked(); err != nil {
 			errs = append(errs, err)
