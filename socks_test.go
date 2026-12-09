@@ -82,3 +82,116 @@ func TestSocks5HandshakeDomain(t *testing.T) {
 		t.Fatalf("got %q", target)
 	}
 }
+
+func TestSocks5HandshakeRejectsNoAuthMethod(t *testing.T) {
+	t.Parallel()
+	c1, c2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = c1.Close()
+		_ = c2.Close()
+	})
+
+	replyCh := make(chan []byte, 1)
+	go func() {
+		_, _ = c1.Write([]byte{0x05, 0x01, 0x02}) // 仅用户名密码
+		buf := make([]byte, 2)
+		_, _ = io.ReadFull(c1, buf)
+		replyCh <- buf
+	}()
+
+	_, err := socks5Handshake(c2)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	reply := <-replyCh
+	if !bytes.Equal(reply, []byte{0x05, 0xFF}) {
+		t.Fatalf("want 0xFF method reply, got %#v", reply)
+	}
+}
+
+func TestSocks5HandshakeRejectsUnsupportedCommand(t *testing.T) {
+	t.Parallel()
+	c1, c2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = c1.Close()
+		_ = c2.Close()
+	})
+
+	replyCh := make(chan []byte, 1)
+	go func() {
+		_, _ = c1.Write([]byte{0x05, 0x01, 0x00})
+		buf := make([]byte, 2)
+		_, _ = io.ReadFull(c1, buf)
+		// BIND 命令 0x02
+		_, _ = c1.Write([]byte{0x05, 0x02, 0x00, 0x01, 127, 0, 0, 1, 0x00, 0x50})
+		rep := make([]byte, 10)
+		_, _ = io.ReadFull(c1, rep)
+		replyCh <- rep
+	}()
+
+	_, err := socks5Handshake(c2)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	rep := <-replyCh
+	if rep[1] != socks5RepCommandNotSupported {
+		t.Fatalf("want REP 0x07, got %#v", rep)
+	}
+}
+
+func TestSocks5HandshakeRejectsEmptyDomain(t *testing.T) {
+	t.Parallel()
+	c1, c2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = c1.Close()
+		_ = c2.Close()
+	})
+
+	replyCh := make(chan []byte, 1)
+	go func() {
+		_, _ = c1.Write([]byte{0x05, 0x01, 0x00})
+		buf := make([]byte, 2)
+		_, _ = io.ReadFull(c1, buf)
+		_, _ = c1.Write([]byte{0x05, 0x01, 0x00, 0x03, 0x00, 0x00, 0x50})
+		rep := make([]byte, 10)
+		_, _ = io.ReadFull(c1, rep)
+		replyCh <- rep
+	}()
+
+	_, err := socks5Handshake(c2)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	rep := <-replyCh
+	if rep[1] != socks5RepGeneralFailure {
+		t.Fatalf("want REP 0x01, got %#v", rep)
+	}
+}
+
+func TestSocks5HandshakeIPv6(t *testing.T) {
+	t.Parallel()
+	c1, c2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = c1.Close()
+		_ = c2.Close()
+	})
+
+	go func() {
+		_, _ = c1.Write([]byte{0x05, 0x01, 0x00})
+		buf := make([]byte, 2)
+		_, _ = io.ReadFull(c1, buf)
+		req := []byte{0x05, 0x01, 0x00, 0x04}
+		req = append(req, make([]byte, 15)...)
+		req = append(req, 1) // ::1
+		req = append(req, 0x00, 0x50)
+		_, _ = c1.Write(req)
+	}()
+
+	target, err := socks5Handshake(c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != "[::1]:80" {
+		t.Fatalf("got %q", target)
+	}
+}

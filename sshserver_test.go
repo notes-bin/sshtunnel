@@ -21,7 +21,7 @@ type testSSHServer struct {
 	forwards map[string]net.Listener
 }
 
-func startTestSSHServer(t *testing.T, password string) *testSSHServer {
+func startTestSSHServer(t testing.TB, password string) *testSSHServer {
 	t.Helper()
 
 	hostKey, err := generateRSASigner()
@@ -99,9 +99,7 @@ func (s *testSSHServer) handleGlobalRequests(serverConn *ssh.ServerConn, reqs <-
 		case "tcpip-forward":
 			s.handleTCPIPForward(serverConn, req)
 		case "cancel-tcpip-forward":
-			if req.WantReply {
-				_ = req.Reply(true, nil)
-			}
+			s.handleCancelTCPIPForward(req)
 		default:
 			if req.WantReply {
 				_ = req.Reply(false, nil)
@@ -150,6 +148,19 @@ type forwardedTCPIPExtra struct {
 	OriginPort uint32
 }
 
+// forwardListenHost 将远端绑定地址映射到测试机可 listen 的地址。
+func forwardListenHost(addr string) string {
+	if addr == "" || addr == "0.0.0.0" || addr == "::" {
+		return "127.0.0.1"
+	}
+	return addr
+}
+
+// forwardKey 用绑定地址+端口索引远端 listener，供 tcpip-forward / cancel 配对。
+func forwardKey(addr string, port uint32) string {
+	return net.JoinHostPort(forwardListenHost(addr), fmt.Sprintf("%d", port))
+}
+
 func (s *testSSHServer) handleTCPIPForward(serverConn *ssh.ServerConn, req *ssh.Request) {
 	var msg tcpipForwardMsg
 	if err := ssh.Unmarshal(req.Payload, &msg); err != nil {
@@ -159,10 +170,7 @@ func (s *testSSHServer) handleTCPIPForward(serverConn *ssh.ServerConn, req *ssh.
 		return
 	}
 
-	host := msg.Addr
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
-	}
+	host := forwardListenHost(msg.Addr)
 	ln, err := net.Listen("tcp", net.JoinHostPort(host, fmt.Sprintf("%d", msg.Port)))
 	if err != nil {
 		if req.WantReply {
@@ -173,7 +181,7 @@ func (s *testSSHServer) handleTCPIPForward(serverConn *ssh.ServerConn, req *ssh.
 	boundPort := uint32(ln.Addr().(*net.TCPAddr).Port)
 
 	s.mu.Lock()
-	s.forwards[ln.Addr().String()] = ln
+	s.forwards[forwardKey(msg.Addr, boundPort)] = ln
 	s.mu.Unlock()
 
 	if req.WantReply {
@@ -183,8 +191,35 @@ func (s *testSSHServer) handleTCPIPForward(serverConn *ssh.ServerConn, req *ssh.
 	go s.acceptForwarded(serverConn, ln, msg.Addr, boundPort)
 }
 
+func (s *testSSHServer) handleCancelTCPIPForward(req *ssh.Request) {
+	var msg tcpipForwardMsg
+	if err := ssh.Unmarshal(req.Payload, &msg); err != nil {
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+
+	key := forwardKey(msg.Addr, msg.Port)
+	s.mu.Lock()
+	ln := s.forwards[key]
+	delete(s.forwards, key)
+	s.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+	if req.WantReply {
+		_ = req.Reply(true, nil)
+	}
+}
+
 func (s *testSSHServer) acceptForwarded(serverConn *ssh.ServerConn, ln net.Listener, bindAddr string, bindPort uint32) {
-	defer func() { _ = ln.Close() }()
+	defer func() {
+		_ = ln.Close()
+		s.mu.Lock()
+		delete(s.forwards, forwardKey(bindAddr, bindPort))
+		s.mu.Unlock()
+	}()
 	for {
 		tcp, err := ln.Accept()
 		if err != nil {
@@ -220,7 +255,7 @@ func generateRSASigner() (ssh.Signer, error) {
 }
 
 // startEchoServer 启动回显 TCP 服务，返回监听地址。
-func startEchoServer(t *testing.T) string {
+func startEchoServer(t testing.TB) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -251,7 +286,7 @@ func startEchoServer(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-func dialTestClient(t *testing.T, server *testSSHServer, password string) *Client {
+func dialTestClient(t testing.TB, server *testSSHServer, password string) *Client {
 	t.Helper()
 	c, err := Dial(t.Context(), "test@"+server.Addr,
 		WithPassword(password),

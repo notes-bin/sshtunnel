@@ -57,3 +57,15 @@ func TestDialContextCancel(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestDialRejectsExplicitPortZero(t *testing.T) {
+	t.Parallel()
+	_, err := Dial(t.Context(), "127.0.0.1:0",
+		WithUser("u"),
+		WithPassword("p"),
+		WithInsecureIgnoreHostKey(),
+	)
+	if err == nil {
+		t.Fatal("expected error for explicit port 0")
+	}
+}
