@@ -11,7 +11,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// 可识别的哨兵错误（sentinel errors），便于调用方用 errors.Is 判断。
+// 可识别的哨兵错误，便于 errors.Is 判断。
 var (
 	// ErrClosed 表示 Client 已关闭，不能再挂载转发。
 	ErrClosed = errors.New("sshtunnel: client closed")
@@ -22,32 +22,21 @@ var (
 )
 
 // Client 表示一条可挂载多条转发的 SSH 会话。
-//
-// 内部持有 *ssh.Client，以及当前活跃的 Forward 集合。一条 Client 上可同时
-// 运行本地转发、远程转发与 SOCKS5。含互斥锁与状态，禁止值拷贝；请始终以指针使用。
+// 含互斥锁与状态，禁止值拷贝；请始终以指针使用。
 type Client struct {
 	noCopy noCopy
 
-	ssh         *ssh.Client   // 底层 SSH 客户端；拨号与远端 Listen 都经由此对象
-	logger      Logger        // 诊断日志；默认 discardLogger
-	dialTimeout time.Duration // TCP/SSH 握手及转发侧 dial 超时
+	ssh         *ssh.Client
+	logger      Logger
+	dialTimeout time.Duration
 
 	mu       sync.Mutex
-	forwards map[*Forward]struct{} // 活跃转发集合；Close 时统一关闭
+	forwards map[*Forward]struct{}
 	isClosed bool
 }
 
-// Dial 建立 SSH 会话。addr 形如 "host:22" 或 "user@host:22"；端口缺省为 22。
-//
-// 流程概要：
-//  1. 应用 Option，校验至少一种认证与 host key 回调；
-//  2. 解析地址得到 host/port/user（WithUser 可覆盖 user）；
-//  3. 用 net.Dialer 在 ctx 下建立 TCP，再 ssh.NewClientConn 完成握手；
-//  4. 握手阶段对底层 conn 设置 deadline（取 dialTimeout 与 ctx deadline 的较早者），
-//     并用 AfterFunc 在 ctx 取消时关闭 conn；成功后清除 deadline。
-//
-// ctx 取消或超时时中止拨号与握手。失败时返回带 sshtunnel: 前缀的包装错误，
-// 或 ErrNoAuth / ErrNoHostKey。显式端口 0 非法（与「未写端口」不同）。
+// Dial 建立 SSH 会话。addr 形如 "host:22" 或 "user@host:22"；未写端口默认 22，
+// 显式端口 0 非法。须配置认证与 host key 校验；ctx 取消会中止拨号与握手。
 func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -58,10 +47,16 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 			return nil, err
 		}
 	}
+	// ssh-agent 等资源须活过握手中的 Sign，结束后再关。
+	defer func() {
+		for _, c := range cfg.closers {
+			_ = c.Close()
+		}
+	}()
 	if len(cfg.auths) == 0 {
 		return nil, ErrNoAuth
 	}
-	if !cfg.hasHostKey || cfg.hostKeyCallback == nil {
+	if cfg.hostKeyCallback == nil {
 		return nil, ErrNoHostKey
 	}
 
@@ -82,8 +77,7 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 		return nil, fmt.Errorf("sshtunnel: ssh user is required (use user@host or WithUser)")
 	}
 
-	// Timeout 字段仅对 ssh.Dial* 封装生效；本路径自管 TCP + NewClientConn，
-	// 握手超时由 Dialer.Timeout、SetDeadline 与 ctx 共同保证。
+	// 握手超时由 Dialer.Timeout、SetDeadline 与 ctx 保证（不用 ClientConfig.Timeout）。
 	sshCfg := &ssh.ClientConfig{
 		User:            user,
 		Auth:            cfg.auths,
@@ -97,20 +91,17 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 		return nil, fmt.Errorf("sshtunnel: dial %s: %w", tcpAddr, err)
 	}
 
-	// TCP 已连上但 ctx 已取消：立刻关闭，避免泄漏半开连接。
 	if err := ctx.Err(); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 
-	// 将剩余超时应用到 SSH 握手（取 dialTimeout 与 ctx deadline 的较早者）。
 	deadline := time.Now().Add(cfg.dialTimeout)
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
 		deadline = dl
 	}
 	_ = conn.SetDeadline(deadline)
 
-	// 无 deadline 的 cancel 也能打断 NewClientConn（靠关闭底层 conn）。
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
@@ -122,22 +113,26 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 		}
 		return nil, fmt.Errorf("sshtunnel: ssh handshake: %w", err)
 	}
-	_ = conn.SetDeadline(time.Time{}) // 清除 deadline，会话进入长连接模式
+	_ = conn.SetDeadline(time.Time{})
 
-	sshClient := ssh.NewClient(sshConn, chans, reqs)
+	// 握手成功窗口内若 ctx 已取消，AfterFunc 可能已关掉底层 conn；勿返回僵尸 Client。
+	if !stop() {
+		_ = sshConn.Close()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.Canceled
+	}
+
 	return &Client{
-		ssh:         sshClient,
+		ssh:         ssh.NewClient(sshConn, chans, reqs),
 		logger:      cfg.logger,
 		dialTimeout: cfg.dialTimeout,
 		forwards:    make(map[*Forward]struct{}),
 	}, nil
 }
 
-// Close 关闭所有转发并断开 SSH；可重复调用（幂等）。
-//
-// 先标记关闭并快照转发表，再逐个 Forward.shutdown，最后关闭底层 SSH。
-// 已建立的 bridge 连接会因 SSH 关闭而结束；单条 Forward.Close 不强制等待
-// in-flight bridge 完成。多错误时用 errors.Join 合并返回。
+// Close 关闭所有转发并断开 SSH；可重复调用。
 func (c *Client) Close() error {
 	c.mu.Lock()
 	if c.isClosed {
@@ -161,16 +156,41 @@ func (c *Client) Close() error {
 	return errors.Join(errs...)
 }
 
-// withDialTimeout 为转发侧拨号套上 Client 的 dialTimeout。
-// 与父 ctx 取较早截止：若 dialTimeout <= 0 则直接返回原 ctx。
+// withDialTimeout 为转发侧拨号套上 dialTimeout（与父 ctx 取较早截止）。
 func (c *Client) withDialTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
-	if c.dialTimeout <= 0 {
-		return ctx, func() {}
-	}
 	return context.WithTimeout(ctx, c.dialTimeout)
 }
 
-// track 将转发登记到 Client；若已关闭则返回 ErrClosed，调用方应回滚 listener。
+// ensureOpen 在 Listen 前检查 Client 是否仍可用（保证 -L/-R/-D 统一返回 ErrClosed）。
+func (c *Client) ensureOpen() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.isClosed {
+		return ErrClosed
+	}
+	return nil
+}
+
+// startForward 登记转发并启动 acceptLoop；失败时回滚 listener。
+// makeHandler 在 Forward 构造后调用，以便闭包捕获 f。
+func (c *Client) startForward(ctx context.Context, ln net.Listener, label string, makeHandler func(*Forward) func(context.Context, net.Conn)) (*Forward, error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	f := &Forward{
+		client: c,
+		ln:     ln,
+		addr:   ln.Addr(),
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+	if err := c.track(f); err != nil {
+		cancel()
+		_ = ln.Close()
+		return nil, err
+	}
+	go f.acceptLoop(runCtx, label, makeHandler(f))
+	return f, nil
+}
+
 func (c *Client) track(f *Forward) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -181,19 +201,8 @@ func (c *Client) track(f *Forward) error {
 	return nil
 }
 
-// untrack 从活跃集合移除转发；由 Forward.shutdown 在关闭完成后调用。
 func (c *Client) untrack(f *Forward) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.forwards, f)
-}
-
-// ensureOpen 在挂载转发前检查 Client 是否仍可用。
-func (c *Client) ensureOpen() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.isClosed {
-		return ErrClosed
-	}
-	return nil
 }
