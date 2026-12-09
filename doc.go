@@ -1,7 +1,36 @@
 // Package sshtunnel 在一条 SSH 会话上提供本地转发（-L）、远程转发（-R）
-// 与动态 SOCKS5 代理（-D）。
+// 与动态 SOCKS5 代理（-D）的可嵌入 Go 库。
 //
-// 典型用法：Dial 建立会话后调用 ForwardLocal / ForwardRemote / ListenSOCKS。
-// 必须显式配置 host key 校验（WithKnownHosts 或 WithHostKeyCallback），
-// 除非故意使用 WithInsecureIgnoreHostKey。
+// # 概览
+//
+// 典型用法：用 Dial 建立 Client，再调用 ForwardLocal / ForwardRemote /
+// ListenSOCKS 挂载一条或多条转发。所有转发共享同一条 SSH 连接；Client.Close
+// 会关闭全部转发并断开会话。
+//
+//	client, err := sshtunnel.Dial(ctx, "user@jump:22",
+//	    sshtunnel.WithPrivateKeyPath("/home/me/.ssh/id_rsa", ""),
+//	    sshtunnel.WithKnownHosts("/home/me/.ssh/known_hosts"),
+//	)
+//	fwd, err := client.ForwardLocal(ctx, "127.0.0.1:8080", "127.0.0.1:80")
+//
+// 私钥与 known_hosts 路径须由调用方展开（本库不会解释 "~"）。
+//
+// # 安全
+//
+// 必须显式配置主机密钥（host key）校验（WithKnownHosts 或 WithHostKeyCallback），
+// 否则 Dial 返回 ErrNoHostKey。仅在测试或明确接受风险时使用
+// WithInsecureIgnoreHostKey。同样必须配置至少一种认证方式，否则返回 ErrNoAuth。
+//
+// ListenSOCKS 为无认证代理：勿绑定非回环地址，否则等于开放代理。
+// ForwardRemote 使用 0.0.0.0 且远端 GatewayPorts 放开时，可能对外暴露本机服务。
+//
+// # 生命周期
+//
+// 每条转发的 Accept 循环绑定调用方传入的 ctx：ctx 取消后停止接受新连接。
+// Forward.Close 幂等，停止 Accept 并等待 accept 循环退出，但不强制打断
+// 已在 bridge 中的业务连接；那些连接在对端关闭或 Client.Close 时结束。
+//
+// # 非目标（v1）
+//
+// 本包不做自动重连、ProxyJump、CLI、SOCKS UDP ASSOCIATE 或配置文件解析。
 package sshtunnel
