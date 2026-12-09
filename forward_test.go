@@ -85,7 +85,7 @@ func TestForwardLocalContextCancel(t *testing.T) {
 	logMu.Lock()
 	defer logMu.Unlock()
 	for _, line := range logs {
-		if line == "sshtunnel: local accept: %v" {
+		if line == "sshtunnel: %s accept: %v" {
 			t.Fatalf("unexpected accept error log after ctx cancel: %v", logs)
 		}
 	}
@@ -104,11 +104,15 @@ func TestForwardAfterClientClose(t *testing.T) {
 	}
 	_, err := client.ForwardLocal(t.Context(), "127.0.0.1:0", "127.0.0.1:1")
 	if !errors.Is(err, ErrClosed) {
-		t.Fatalf("want ErrClosed, got %v", err)
+		t.Fatalf("ForwardLocal: want ErrClosed, got %v", err)
+	}
+	_, err = client.ForwardRemote(t.Context(), "127.0.0.1:0", "127.0.0.1:1")
+	if !errors.Is(err, ErrClosed) {
+		t.Fatalf("ForwardRemote: want ErrClosed, got %v", err)
 	}
 	_, err = client.ListenSOCKS(t.Context(), "127.0.0.1:0")
 	if !errors.Is(err, ErrClosed) {
-		t.Fatalf("want ErrClosed, got %v", err)
+		t.Fatalf("ListenSOCKS: want ErrClosed, got %v", err)
 	}
 }
 

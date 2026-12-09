@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -18,6 +19,7 @@ type testSSHServer struct {
 	listener net.Listener
 
 	mu       sync.Mutex
+	closed   bool
 	forwards map[string]net.Listener
 }
 
@@ -58,11 +60,17 @@ func startTestSSHServer(t testing.TB, password string) *testSSHServer {
 
 func (s *testSSHServer) Close() error {
 	s.mu.Lock()
+	s.closed = true
+	forwardLns := make([]net.Listener, 0, len(s.forwards))
 	for _, ln := range s.forwards {
-		_ = ln.Close()
+		forwardLns = append(forwardLns, ln)
 	}
 	clear(s.forwards)
 	s.mu.Unlock()
+
+	for _, ln := range forwardLns {
+		_ = ln.Close()
+	}
 	return s.listener.Close()
 }
 
@@ -82,6 +90,7 @@ func (s *testSSHServer) handleConn(tcp net.Conn, cfg *ssh.ServerConfig) {
 		_ = tcp.Close()
 		return
 	}
+	defer func() { _ = serverConn.Close() }()
 	go s.handleGlobalRequests(serverConn, reqs)
 	for newCh := range chans {
 		switch newCh.ChannelType() {
@@ -122,7 +131,7 @@ func (s *testSSHServer) handleDirectTCPIP(newCh ssh.NewChannel) {
 		return
 	}
 	addr := net.JoinHostPort(extra.DestAddr, fmt.Sprintf("%d", extra.DestPort))
-	dest, err := net.Dial("tcp", addr)
+	dest, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
 		_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
 		return
@@ -181,6 +190,14 @@ func (s *testSSHServer) handleTCPIPForward(serverConn *ssh.ServerConn, req *ssh.
 	boundPort := uint32(ln.Addr().(*net.TCPAddr).Port)
 
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
 	s.forwards[forwardKey(msg.Addr, boundPort)] = ln
 	s.mu.Unlock()
 
