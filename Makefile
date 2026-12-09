@@ -13,6 +13,10 @@ test:
 test-race:
 	$(GO) test -race ./...
 
+## bench: 热路径基准（跳过普通测试，避免短连接耗尽端口）
+bench:
+	$(GO) test -run=^$ -bench=. -benchmem -count=6 .
+
 ## fmt: 格式化
 fmt:
 	gofmt -w -s .
