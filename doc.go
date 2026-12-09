@@ -15,6 +15,14 @@
 //
 // 私钥与 known_hosts 路径须由调用方展开（本库不会解释 "~"）。
 //
+// # 模块职责
+//
+//   - client.go：Dial / Close、会话状态、转发登记与握手超时/取消；
+//   - options.go / auth.go：Option 与认证（密码、私钥、ssh-agent）、host key；
+//   - endpoint.go：Dial 地址解析（user@host:port、IPv6 方括号）；
+//   - forward.go：-L/-R、统一 acceptLoop 与双向 bridge；
+//   - socks.go：-D（SOCKS5 无认证 + CONNECT）。
+//
 // # 安全
 //
 // 必须显式配置主机密钥（host key）校验（WithKnownHosts 或 WithHostKeyCallback），
