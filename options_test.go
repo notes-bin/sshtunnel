@@ -3,8 +3,11 @@ package sshtunnel
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestDialRequiresAuthAndHostKey(t *testing.T) {
@@ -19,6 +22,24 @@ func TestDialRequiresAuthAndHostKey(t *testing.T) {
 	_, err = Dial(ctx, "127.0.0.1:1", WithPassword("x"))
 	if !errors.Is(err, ErrNoHostKey) {
 		t.Fatalf("want ErrNoHostKey, got %v", err)
+	}
+
+	_, err = Dial(ctx, "127.0.0.1:1", WithPassword("x"), WithInsecureIgnoreHostKey())
+	if !errors.Is(err, ErrNoUser) {
+		t.Fatalf("want ErrNoUser, got %v", err)
+	}
+}
+
+func TestWithAgentRequiresSock(t *testing.T) {
+	// t.Setenv 不能与 t.Parallel 同用；agent 在 Dial 内按 ctx 拨号
+	t.Setenv("SSH_AUTH_SOCK", "")
+	_, err := Dial(t.Context(), "127.0.0.1:1",
+		WithUser("u"),
+		WithAgent(),
+		WithInsecureIgnoreHostKey(),
+	)
+	if !errors.Is(err, ErrNoAgentSock) {
+		t.Fatalf("want ErrNoAgentSock, got %v", err)
 	}
 }
 
@@ -41,6 +62,41 @@ func TestWithUserEmpty(t *testing.T) {
 	cfg := defaultDialConfig()
 	if err := WithUser("")(cfg); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestWithPasswordEmpty(t *testing.T) {
+	t.Parallel()
+	cfg := defaultDialConfig()
+	if err := WithPassword("")(cfg); err == nil {
+		t.Fatal("expected error for empty password")
+	}
+}
+
+func TestInsecureHostKeyCannotDowngrade(t *testing.T) {
+	t.Parallel()
+	cfg := defaultDialConfig()
+	cb := func(string, net.Addr, ssh.PublicKey) error { return nil }
+	if err := WithHostKeyCallback(cb)(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := WithInsecureIgnoreHostKey()(cfg); err == nil {
+		t.Fatal("expected error when ignoring host key after verification configured")
+	}
+}
+
+func TestHostKeyCallbackCanUpgradeInsecure(t *testing.T) {
+	t.Parallel()
+	cfg := defaultDialConfig()
+	if err := WithInsecureIgnoreHostKey()(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cb := func(string, net.Addr, ssh.PublicKey) error { return nil }
+	if err := WithHostKeyCallback(cb)(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.insecureHostKey {
+		t.Fatal("expected insecureHostKey cleared after upgrade")
 	}
 }
 

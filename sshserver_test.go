@@ -14,12 +14,14 @@ import (
 
 // testSSHServer 进程内 SSH 服务端，支持 password、direct-tcpip、tcpip-forward。
 type testSSHServer struct {
+	noCopy noCopy
+
 	Addr     string
 	HostKey  ssh.Signer
 	listener net.Listener
 
 	mu       sync.Mutex
-	closed   bool
+	isClosed bool
 	forwards map[string]net.Listener
 }
 
@@ -67,7 +69,7 @@ func startTestSSHServer(t testing.TB, password string) *testSSHServer {
 
 func (s *testSSHServer) Close() error {
 	s.mu.Lock()
-	s.closed = true
+	s.isClosed = true
 	forwardLns := make([]net.Listener, 0, len(s.forwards))
 	for _, ln := range s.forwards {
 		forwardLns = append(forwardLns, ln)
@@ -194,10 +196,18 @@ func (s *testSSHServer) handleTCPIPForward(serverConn *ssh.ServerConn, req *ssh.
 		}
 		return
 	}
-	boundPort := uint32(ln.Addr().(*net.TCPAddr).Port)
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = ln.Close()
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+	boundPort := uint32(tcpAddr.Port)
 
 	s.mu.Lock()
-	if s.closed {
+	if s.isClosed {
 		s.mu.Unlock()
 		_ = ln.Close()
 		if req.WantReply {
@@ -255,7 +265,10 @@ func (s *testSSHServer) acceptForwarded(serverConn *ssh.ServerConn, ln net.Liste
 
 func (s *testSSHServer) openForwardedChannel(serverConn *ssh.ServerConn, tcp net.Conn, bindAddr string, bindPort uint32) {
 	defer func() { _ = tcp.Close() }()
-	origin := tcp.RemoteAddr().(*net.TCPAddr)
+	origin, ok := tcp.RemoteAddr().(*net.TCPAddr)
+	if !ok {
+		return
+	}
 	payload := ssh.Marshal(forwardedTCPIPExtra{
 		Addr:       bindAddr,
 		Port:       bindPort,

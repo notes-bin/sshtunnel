@@ -50,8 +50,8 @@ func ExampleClient_ForwardRemote() {
 	fmt.Println("remote forward listening on", fwd.Addr())
 }
 
-// ExampleClient_ListenSOCKS 展示动态 SOCKS5 代理（ssh -D）。
-func ExampleClient_ListenSOCKS() {
+// ExampleClient_ForwardDynamic 展示动态 SOCKS5 代理（ssh -D）。
+func ExampleClient_ForwardDynamic() {
 	ctx := context.Background()
 	client, err := sshtunnel.Dial(ctx, "user@jump.example.com:22",
 		sshtunnel.WithPrivateKeyPath("/home/me/.ssh/id_rsa", ""),
@@ -62,7 +62,7 @@ func ExampleClient_ListenSOCKS() {
 	}
 	defer func() { _ = client.Close() }()
 
-	fwd, err := client.ListenSOCKS(ctx, "127.0.0.1:1080")
+	fwd, err := client.ForwardDynamic(ctx, "127.0.0.1:1080")
 	if err != nil {
 		log.Fatal(err)
 	}

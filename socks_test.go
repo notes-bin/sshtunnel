@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestSocks5HandshakeIPv4(t *testing.T) {
+func TestSOCKS5HandshakeIPv4(t *testing.T) {
 	t.Parallel()
 	c1, c2 := net.Pipe()
 	t.Cleanup(func() {
@@ -53,7 +53,7 @@ func TestSocks5HandshakeIPv4(t *testing.T) {
 	}
 }
 
-func TestSocks5HandshakeDomain(t *testing.T) {
+func TestSOCKS5HandshakeDomain(t *testing.T) {
 	t.Parallel()
 	c1, c2 := net.Pipe()
 	t.Cleanup(func() {
@@ -83,7 +83,7 @@ func TestSocks5HandshakeDomain(t *testing.T) {
 	}
 }
 
-func TestSocks5HandshakeRejectsNoAuthMethod(t *testing.T) {
+func TestSOCKS5HandshakeRejectsNoAuthMethod(t *testing.T) {
 	t.Parallel()
 	c1, c2 := net.Pipe()
 	t.Cleanup(func() {
@@ -109,7 +109,7 @@ func TestSocks5HandshakeRejectsNoAuthMethod(t *testing.T) {
 	}
 }
 
-func TestSocks5HandshakeRejectsUnsupportedCommand(t *testing.T) {
+func TestSOCKS5HandshakeRejectsUnsupportedCommand(t *testing.T) {
 	t.Parallel()
 	c1, c2 := net.Pipe()
 	t.Cleanup(func() {
@@ -139,7 +139,7 @@ func TestSocks5HandshakeRejectsUnsupportedCommand(t *testing.T) {
 	}
 }
 
-func TestSocks5HandshakeRejectsEmptyDomain(t *testing.T) {
+func TestSOCKS5HandshakeRejectsEmptyDomain(t *testing.T) {
 	t.Parallel()
 	c1, c2 := net.Pipe()
 	t.Cleanup(func() {
@@ -168,7 +168,7 @@ func TestSocks5HandshakeRejectsEmptyDomain(t *testing.T) {
 	}
 }
 
-func TestSocks5HandshakeIPv6(t *testing.T) {
+func TestSOCKS5HandshakeIPv6(t *testing.T) {
 	t.Parallel()
 	c1, c2 := net.Pipe()
 	t.Cleanup(func() {

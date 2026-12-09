@@ -110,9 +110,9 @@ func TestForwardAfterClientClose(t *testing.T) {
 	if !errors.Is(err, ErrClosed) {
 		t.Fatalf("ForwardRemote: want ErrClosed, got %v", err)
 	}
-	_, err = client.ListenSOCKS(t.Context(), "127.0.0.1:0")
+	_, err = client.ForwardDynamic(t.Context(), "127.0.0.1:0")
 	if !errors.Is(err, ErrClosed) {
-		t.Fatalf("ListenSOCKS: want ErrClosed, got %v", err)
+		t.Fatalf("ForwardDynamic: want ErrClosed, got %v", err)
 	}
 }
 
@@ -177,14 +177,14 @@ func TestForwardRemoteEcho(t *testing.T) {
 	}
 }
 
-func TestListenSOCKSEcho(t *testing.T) {
+func TestForwardDynamicEcho(t *testing.T) {
 	t.Parallel()
 	const password = "secret"
 	sshSrv := startTestSSHServer(t, password)
 	echoAddr := startEchoServer(t)
 	client := dialTestClient(t, sshSrv, password)
 
-	fwd, err := client.ListenSOCKS(t.Context(), "127.0.0.1:0")
+	fwd, err := client.ForwardDynamic(t.Context(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
