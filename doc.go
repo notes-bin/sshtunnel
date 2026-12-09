@@ -4,7 +4,7 @@
 // # 概览
 //
 // 典型用法：用 Dial 建立 Client，再调用 ForwardLocal / ForwardRemote /
-// ListenSOCKS 挂载一条或多条转发。所有转发共享同一条 SSH 连接；Client.Close
+// ForwardDynamic 挂载一条或多条转发。所有转发共享同一条 SSH 连接；Client.Close
 // 会关闭全部转发并断开会话。
 //
 //	client, err := sshtunnel.Dial(ctx, "user@jump:22",
@@ -19,10 +19,15 @@
 //
 // 必须显式配置主机密钥（host key）校验（WithKnownHosts 或 WithHostKeyCallback），
 // 否则 Dial 返回 ErrNoHostKey。仅在测试或明确接受风险时使用
-// WithInsecureIgnoreHostKey。同样必须配置至少一种认证方式，否则返回 ErrNoAuth。
+// WithInsecureIgnoreHostKey；若已配置严格校验，再调用 insecure 选项会返回错误
+// （防止 Option 顺序导致静默关闭 MITM 防护）。同样必须配置至少一种认证方式，
+// 否则返回 ErrNoAuth。Dial 默认使用 ssh.SupportedAlgorithms，不协商已知弱算法。
 //
-// ListenSOCKS 为无认证代理：勿绑定非回环地址，否则等于开放代理。
+// ForwardDynamic 为无认证代理：勿绑定非回环地址，否则等于开放代理。
+// ForwardLocal / ForwardDynamic 的 localAddr、ForwardRemote 的目标地址须由调用方
+// 视为受信配置；本库不对 0.0.0.0 绑定或 SOCKS CONNECT 目标做强制限制（与 ssh -L/-R/-D 对齐）。
 // ForwardRemote 使用 0.0.0.0 且远端 GatewayPorts 放开时，可能对外暴露本机服务。
+// 私钥与 known_hosts 路径亦须受信，本库不做路径沙箱。
 //
 // # 生命周期
 //

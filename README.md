@@ -14,7 +14,7 @@ go get github.com/notes-bin/sshtunnel
 |------|----------|----------|
 | `ForwardLocal` | `ssh -L` | 本机端口 → 经 SSH → 远端目标 |
 | `ForwardRemote` | `ssh -R` | 远端端口 → 经 SSH → 本机目标 |
-| `ListenSOCKS` | `ssh -D` | 本机 SOCKS5（仅 CONNECT）→ 经 SSH → 动态目标 |
+| `ForwardDynamic` | `ssh -D` | 本机 SOCKS5（仅 CONNECT）→ 经 SSH → 动态目标 |
 
 相对常见简易库的改进：
 
@@ -29,9 +29,9 @@ go get github.com/notes-bin/sshtunnel
 ```
 Dial(opts) ──► Client (*ssh.Client + 转发表)
                   │
-                  ├── ForwardLocal  ──► Forward (本地 net.Listen)
-                  ├── ForwardRemote ──► Forward (ssh.Listen 远端)
-                  └── ListenSOCKS   ──► Forward (本地 SOCKS5)
+                  ├── ForwardLocal    ──► Forward (本地 net.Listen)
+                  ├── ForwardRemote   ──► Forward (ssh.Listen 远端)
+                  └── ForwardDynamic  ──► Forward (本地 SOCKS5)
                          │
                          └── 每条业务连接：Accept → dial → bridge(io.Copy ↔)
 ```
@@ -73,12 +73,12 @@ select {}
 fwd, err := client.ForwardRemote(ctx, "127.0.0.1:8080", "127.0.0.1:3000")
 
 // -D：本机 SOCKS5，目标由客户端在 CONNECT 中指定（务必绑回环）
-fwd, err := client.ListenSOCKS(ctx, "127.0.0.1:1080")
+fwd, err := client.ForwardDynamic(ctx, "127.0.0.1:1080")
 ```
 
 SOCKS5 仅实现无认证 + CONNECT（IPv4 / IPv6 / 域名）；不支持 UDP ASSOCIATE 与用户名密码认证。
 
-**安全提示：** `ListenSOCKS` / `ForwardLocal` 绑 `0.0.0.0` 会把入口暴露给可达网络；`ForwardRemote` 绑 `0.0.0.0` 且远端 `GatewayPorts` 放开时，可能对远端网络暴露本机服务。
+**安全提示：** `ForwardDynamic` / `ForwardLocal` 绑 `0.0.0.0` 会把入口暴露给可达网络；`ForwardRemote` 绑 `0.0.0.0` 且远端 `GatewayPorts` 放开时，可能对远端网络暴露本机服务。绑定地址、SOCKS CONNECT 目标与密钥路径均须由调用方视为受信配置（与 `ssh -L/-R/-D` 对齐，库侧不做强制沙箱）。
 
 ## 认证与安全选项
 
@@ -89,13 +89,13 @@ sshtunnel.WithPrivateKey(pemBytes, passphrase)
 sshtunnel.WithAgent()                                    // SSH_AUTH_SOCK
 sshtunnel.WithKnownHosts("/home/me/.ssh/known_hosts")
 sshtunnel.WithHostKeyCallback(cb)
-sshtunnel.WithInsecureIgnoreHostKey()                    // 危险：仅测试
+sshtunnel.WithInsecureIgnoreHostKey()                    // 危险：仅测试；不能覆盖已配置的严格校验
 sshtunnel.WithLogger(logger)
 sshtunnel.WithDialTimeout(30 * time.Second)
 sshtunnel.WithUser("root")                               // 覆盖 addr 中的 user
 ```
 
-未配置任何认证方式时 `Dial` 返回 `ErrNoAuth`；未配置 host key 校验时返回 `ErrNoHostKey`。
+未配置任何认证方式时 `Dial` 返回 `ErrNoAuth`；未配置 host key 校验时返回 `ErrNoHostKey`。握手默认使用 `ssh.SupportedAlgorithms`（排除已知弱算法）。
 
 `addr` 支持 `host:port`、`user@host:port`、`user@host`（端口默认 22），以及带方括号的 IPv6。
 

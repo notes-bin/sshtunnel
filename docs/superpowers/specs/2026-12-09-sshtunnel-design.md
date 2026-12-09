@@ -16,7 +16,7 @@
 
 ## 架构
 
-扁平单包。`Client` 持有 `*ssh.Client`；`ForwardLocal` / `ForwardRemote` / `ListenSOCKS` 在其上挂载转发；`Forward` 表示一条可关闭的转发。
+扁平单包。`Client` 持有 `*ssh.Client`；`ForwardLocal` / `ForwardRemote` / `ForwardDynamic` 在其上挂载转发；`Forward` 表示一条可关闭的转发。
 
 认证：私钥（含可选口令）、密码、ssh-agent，可组合。  
 配置：功能选项 `Option func(*dialConfig) error`（校验失败返回 error，不 panic）。
@@ -29,7 +29,7 @@
 func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error)
 func (c *Client) ForwardLocal(ctx context.Context, localAddr, remoteAddr string) (*Forward, error)
 func (c *Client) ForwardRemote(ctx context.Context, remoteAddr, localAddr string) (*Forward, error)
-func (c *Client) ListenSOCKS(ctx context.Context, localAddr string) (*Forward, error)
+func (c *Client) ForwardDynamic(ctx context.Context, localAddr string) (*Forward, error)
 func (c *Client) Close() error
 func (f *Forward) Close() error
 func (f *Forward) Addr() net.Addr
