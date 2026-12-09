@@ -1,0 +1,11 @@
+# 二进制与本地产物
+/bin/
+*.exe
+*.test
+*.out
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+*.swp

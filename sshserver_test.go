@@ -1,0 +1,265 @@
+package sshtunnel
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"fmt"
+	"net"
+	"sync"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// testSSHServer 进程内 SSH 服务端，支持 password、direct-tcpip、tcpip-forward。
+type testSSHServer struct {
+	Addr     string
+	HostKey  ssh.Signer
+	listener net.Listener
+
+	mu       sync.Mutex
+	forwards map[string]net.Listener
+}
+
+func startTestSSHServer(t *testing.T, password string) *testSSHServer {
+	t.Helper()
+
+	hostKey, err := generateRSASigner()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &testSSHServer{
+		Addr:     ln.Addr().String(),
+		HostKey:  hostKey,
+		listener: ln,
+		forwards: make(map[string]net.Listener),
+	}
+
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(conn ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if string(pass) == password {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("denied")
+		},
+	}
+	cfg.AddHostKey(hostKey)
+
+	go s.acceptLoop(cfg)
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func (s *testSSHServer) Close() error {
+	s.mu.Lock()
+	for _, ln := range s.forwards {
+		_ = ln.Close()
+	}
+	clear(s.forwards)
+	s.mu.Unlock()
+	return s.listener.Close()
+}
+
+func (s *testSSHServer) acceptLoop(cfg *ssh.ServerConfig) {
+	for {
+		tcp, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		go s.handleConn(tcp, cfg)
+	}
+}
+
+func (s *testSSHServer) handleConn(tcp net.Conn, cfg *ssh.ServerConfig) {
+	serverConn, chans, reqs, err := ssh.NewServerConn(tcp, cfg)
+	if err != nil {
+		_ = tcp.Close()
+		return
+	}
+	go s.handleGlobalRequests(serverConn, reqs)
+	for newCh := range chans {
+		switch newCh.ChannelType() {
+		case "direct-tcpip":
+			go s.handleDirectTCPIP(newCh)
+		default:
+			_ = newCh.Reject(ssh.UnknownChannelType, "unknown")
+		}
+	}
+}
+
+func (s *testSSHServer) handleGlobalRequests(serverConn *ssh.ServerConn, reqs <-chan *ssh.Request) {
+	for req := range reqs {
+		switch req.Type {
+		case "tcpip-forward":
+			s.handleTCPIPForward(serverConn, req)
+		case "cancel-tcpip-forward":
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+		default:
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+}
+
+type directTCPIPExtra struct {
+	DestAddr string
+	DestPort uint32
+	OrigAddr string
+	OrigPort uint32
+}
+
+func (s *testSSHServer) handleDirectTCPIP(newCh ssh.NewChannel) {
+	var extra directTCPIPExtra
+	if err := ssh.Unmarshal(newCh.ExtraData(), &extra); err != nil {
+		_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	addr := net.JoinHostPort(extra.DestAddr, fmt.Sprintf("%d", extra.DestPort))
+	dest, err := net.Dial("tcp", addr)
+	if err != nil {
+		_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	ch, reqs, err := newCh.Accept()
+	if err != nil {
+		_ = dest.Close()
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	bridge(discardLogger{}, ch, dest)
+}
+
+type tcpipForwardMsg struct {
+	Addr string
+	Port uint32
+}
+
+type forwardedTCPIPExtra struct {
+	Addr       string
+	Port       uint32
+	OriginAddr string
+	OriginPort uint32
+}
+
+func (s *testSSHServer) handleTCPIPForward(serverConn *ssh.ServerConn, req *ssh.Request) {
+	var msg tcpipForwardMsg
+	if err := ssh.Unmarshal(req.Payload, &msg); err != nil {
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+
+	host := msg.Addr
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, fmt.Sprintf("%d", msg.Port)))
+	if err != nil {
+		if req.WantReply {
+			_ = req.Reply(false, nil)
+		}
+		return
+	}
+	boundPort := uint32(ln.Addr().(*net.TCPAddr).Port)
+
+	s.mu.Lock()
+	s.forwards[ln.Addr().String()] = ln
+	s.mu.Unlock()
+
+	if req.WantReply {
+		_ = req.Reply(true, ssh.Marshal(struct{ Port uint32 }{Port: boundPort}))
+	}
+
+	go s.acceptForwarded(serverConn, ln, msg.Addr, boundPort)
+}
+
+func (s *testSSHServer) acceptForwarded(serverConn *ssh.ServerConn, ln net.Listener, bindAddr string, bindPort uint32) {
+	defer ln.Close()
+	for {
+		tcp, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go s.openForwardedChannel(serverConn, tcp, bindAddr, bindPort)
+	}
+}
+
+func (s *testSSHServer) openForwardedChannel(serverConn *ssh.ServerConn, tcp net.Conn, bindAddr string, bindPort uint32) {
+	defer tcp.Close()
+	origin := tcp.RemoteAddr().(*net.TCPAddr)
+	payload := ssh.Marshal(forwardedTCPIPExtra{
+		Addr:       bindAddr,
+		Port:       bindPort,
+		OriginAddr: origin.IP.String(),
+		OriginPort: uint32(origin.Port),
+	})
+	ch, reqs, err := serverConn.OpenChannel("forwarded-tcpip", payload)
+	if err != nil {
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	bridge(discardLogger{}, ch, tcp)
+}
+
+func generateRSASigner() (ssh.Signer, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return nil, err
+	}
+	return ssh.NewSignerFromKey(key)
+}
+
+// startEchoServer 启动回显 TCP 服务，返回监听地址。
+func startEchoServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				for {
+					n, err := c.Read(buf)
+					if n > 0 {
+						_, _ = c.Write(buf[:n])
+					}
+					if err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func dialTestClient(t *testing.T, server *testSSHServer, password string) *Client {
+	t.Helper()
+	c, err := Dial(t.Context(), "test@"+server.Addr,
+		WithPassword(password),
+		WithHostKeyCallback(ssh.FixedHostKey(server.HostKey.PublicKey())),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}

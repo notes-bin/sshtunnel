@@ -1,0 +1,5 @@
+module github.com/notes-bin/sshtunnel
+
+go 1.27
+
+require golang.org/x/crypto v0.45.0
