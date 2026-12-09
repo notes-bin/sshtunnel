@@ -17,13 +17,13 @@ func ExampleDial_forwardLocal() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	fwd, err := client.ForwardLocal(ctx, "127.0.0.1:19090", "127.0.0.1:19090")
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer fwd.Close()
+	defer func() { _ = fwd.Close() }()
 
 	fmt.Println("local forward listening on", fwd.Addr())
 }
@@ -37,13 +37,13 @@ func ExampleClient_ListenSOCKS() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	fwd, err := client.ListenSOCKS(ctx, "127.0.0.1:1080")
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer fwd.Close()
+	defer func() { _ = fwd.Close() }()
 
 	fmt.Println("socks5 listening on", fwd.Addr())
 }

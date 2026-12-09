@@ -184,7 +184,7 @@ func (s *testSSHServer) handleTCPIPForward(serverConn *ssh.ServerConn, req *ssh.
 }
 
 func (s *testSSHServer) acceptForwarded(serverConn *ssh.ServerConn, ln net.Listener, bindAddr string, bindPort uint32) {
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	for {
 		tcp, err := ln.Accept()
 		if err != nil {
@@ -195,7 +195,7 @@ func (s *testSSHServer) acceptForwarded(serverConn *ssh.ServerConn, ln net.Liste
 }
 
 func (s *testSSHServer) openForwardedChannel(serverConn *ssh.ServerConn, tcp net.Conn, bindAddr string, bindPort uint32) {
-	defer tcp.Close()
+	defer func() { _ = tcp.Close() }()
 	origin := tcp.RemoteAddr().(*net.TCPAddr)
 	payload := ssh.Marshal(forwardedTCPIPExtra{
 		Addr:       bindAddr,
@@ -234,7 +234,7 @@ func startEchoServer(t *testing.T) string {
 				return
 			}
 			go func(c net.Conn) {
-				defer c.Close()
+				defer func() { _ = c.Close() }()
 				buf := make([]byte, 4096)
 				for {
 					n, err := c.Read(buf)

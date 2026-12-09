@@ -62,8 +62,8 @@ func (f *Forward) closeLocked() error {
 
 // bridge 双向拷贝并在结束时关闭两端。
 func bridge(logger Logger, a, b io.ReadWriteCloser) {
-	defer a.Close()
-	defer b.Close()
+	defer func() { _ = a.Close() }()
+	defer func() { _ = b.Close() }()
 
 	var wg sync.WaitGroup
 	wg.Go(func() {

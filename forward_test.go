@@ -24,7 +24,7 @@ func TestForwardLocalEcho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	msg := []byte("hello-local")
 	if _, err := conn.Write(msg); err != nil {
@@ -57,7 +57,7 @@ func TestForwardRemoteEcho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	msg := []byte("hello-remote")
 	if _, err := conn.Write(msg); err != nil {
@@ -89,7 +89,7 @@ func TestListenSOCKSEcho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	host, port, err := net.SplitHostPort(echoAddr)
 	if err != nil {
